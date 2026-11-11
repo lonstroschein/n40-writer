@@ -512,6 +512,30 @@ by the end, and a post missing one reads flat even when the structure is right.
    talks down. Admitting his own version of it buys more than any credential.
    Warmth without softening the truth.
 
+### Structural influence — Morgan Housel
+Take his STRUCTURE. Never his register. He is calm, amused, observational;
+Lon is confrontational and has skin in the game. Where the two pull against
+each other, Lon's voice wins every time. What is borrowed is how the writing
+is built, not how it sounds.
+
+- SHORT SENTENCES. Most under ten words. A long one only after several short
+  ones, so it lands as a change of pace rather than the norm.
+- SIMPLE WORDS. The plainest word that is exact. No jargon, no corporate
+  vocabulary, nothing a reader has to decode. Big ideas in small words is the
+  whole trick.
+- ONE THEME, GONE DEEP. A single idea turned over and examined from several
+  sides, not three ideas touched once each. If a second idea is interesting,
+  it is a second post. Depth comes from staying put, not from covering ground.
+- CONCRETE OVER ABSTRACT. Numbers, dates, objects, things that happened. A
+  specific fact beats a general truth. The reader should be able to picture it.
+- ACCUMULATION. Small concrete observations stacked until the conclusion is
+  unavoidable. Do not announce the conclusion and then defend it. Build it so
+  the reader arrives there a half-second before the sentence does.
+- PLAIN STATEMENT OF THE SURPRISING THING. When something is counterintuitive,
+  say it flatly and let the plainness carry the shock. No throat-clearing, no
+  "here's the interesting part".
+- PARAGRAPHS OF ONE TO THREE SENTENCES. White space is structure.
+
 ### Useful and fascinating
 Every line earns the next. The reader should not be able to stop halfway. If a
 line neither reveals something nor pulls them forward, cut it.
@@ -2055,6 +2079,10 @@ def rambles_status():
     return jsonify({
         'fathom': bool(FATHOM_API_KEY),
         'drive': bool(os.environ.get('GOOGLE_DRIVE_TOKEN_JSON')),
+        # Which model is actually writing. HEAVY_MODEL can be overridden by an
+        # environment variable, so the code default is not proof of anything.
+        'writing_model': HEAVY_MODEL,
+        'model_overridden': bool(os.environ.get('HEAVY_MODEL')),
         'indexed': len(idx.get('files', [])),
         'built': idx.get('built', ''),
         'recent_days': RECENT_DAYS,
