@@ -381,7 +381,8 @@ window.addEventListener('load', function() {
 </header>
 
 <nav>
-  <button class="active" onclick="showSection('create', this)">Create</button>
+  <button class="active" onclick="showSection('today', this)">Today</button>
+  <button onclick="showSection('create', this)">Create</button>
   <button onclick="showSection('notes', this)">Notes</button>
   <button onclick="showSection('trade', this)">The Trade</button>
   <button onclick="showSection('recycle', this)">Recycle</button>
@@ -393,7 +394,19 @@ window.addEventListener('load', function() {
 <main>
 
 <!-- ═══════════ CREATE ═══════════ -->
-<div class="section active" id="section-create">
+<div class="section active" id="section-today">
+  <div style="margin-bottom:28px;">
+    <h1 style="font-size:32px; font-weight:600; margin-bottom:8px;">Today</h1>
+    <p style="color:var(--text-dim); font-size:15px;">Real lines from real calls, each with the question it answers. Pick one and write.</p>
+  </div>
+  <div id="seedsList"></div>
+  <div style="margin-top:18px; display:flex; gap:14px; align-items:center; flex-wrap:wrap;">
+    <button class="btn btn-ghost" style="padding:6px 14px; font-size:12px;" onclick="rebuildSeeds()">Get new ones</button>
+    <span id="seedsMeta" style="font-size:11px; font-family:var(--mono); color:var(--text-faint);"></span>
+  </div>
+</div>
+
+<div class="section" id="section-create">
 
   <div style="margin-bottom:32px;">
     <h1 style="font-size:32px; font-weight:600; margin-bottom:8px;">What are we teaching today?</h1>
@@ -1340,6 +1353,7 @@ async function submitKey() {
       adminKey = key;
       localStorage.setItem('n40_admin_key', key);
       document.getElementById('keyScreen').style.display = 'none';
+      loadSeeds();
     } else {
       document.getElementById('keyError').textContent = 'Invalid key.';
     }
@@ -1356,6 +1370,7 @@ function checkAdminKey() {
     body: '{}'
   }).then(function(r) {
     if (!r.ok) { adminKey = ''; localStorage.removeItem('n40_admin_key'); showKeyScreen(); }
+    else loadSeeds();
   }).catch(function() { showKeyScreen(); });
 }
 
@@ -1385,6 +1400,7 @@ function showSection(name, btn) {
   if (name === 'analytics') renderStats();
   if (name === 'vault') { loadVault(); loadStyles(); checkStorage(); }
   if (name === 'rambles') ramblesInit();
+  if (name === 'today') loadSeeds();
 }
 
 function updateStepDots() {
@@ -2953,6 +2969,103 @@ function toggleVaultExpand(i) {
   if (link) link.textContent = open ? 'Read full post' : 'Collapse';
 }
 
+// ─── TODAY: daily seeds ─────────────────────────────────────────────────────
+var SEEDS = [];
+var seedsTimer = null;
+
+async function loadSeeds() {
+  var list = document.getElementById('seedsList');
+  if (!list) return;
+  try {
+    var res = await safeFetch(API + '/seeds/today');
+    var d = await res.json();
+    SEEDS = d.seeds || [];
+    renderSeeds(d);
+    clearTimeout(seedsTimer);
+    // The morning build normally finishes before the app is opened. When it
+    // has not, keep looking until it lands.
+    if (d.building) seedsTimer = setTimeout(loadSeeds, 6000);
+  } catch (e) {
+    list.innerHTML = '<p style="color:var(--danger);">Could not load today\'s seeds.</p>';
+  }
+}
+
+function renderSeeds(d) {
+  var list = document.getElementById('seedsList');
+  var meta = document.getElementById('seedsMeta');
+  var note = '';
+  if (d.building) note = 'Reading recent calls. This takes a minute or two.';
+  else if (!d.fresh && SEEDS.length) note = 'These are from ' + d.date + '. Nothing new came in today.';
+  else if (d.built) note = 'Built ' + d.built;
+  if (d.error && !d.building) note += (note ? ' · ' : '') + d.error;
+  meta.textContent = note;
+
+  if (!SEEDS.length) {
+    list.innerHTML = '<p style="color:var(--text-faint); padding:30px 0;">' +
+      (d.building ? 'Reading recent calls...' : 'No seeds yet today.') + '</p>';
+    return;
+  }
+  list.innerHTML = SEEDS.map(function (s, i) {
+    var isEvent = s.kind === 'event';
+    var top = isEvent
+      ? '<div style="font-size:19px; line-height:1.45; color:var(--text); font-weight:600;">' + escapeHTML(s.headline) + '</div>' +
+        '<div style="font-size:14px; color:var(--text-dim); line-height:1.6; margin-top:8px;">' + escapeHTML(s.summary || '') + '</div>'
+      : '<div style="font-size:19px; line-height:1.5; color:var(--text); padding-left:14px; border-left:3px solid var(--orange);">\u201c' +
+        escapeHTML(s.line) + '\u201d</div>';
+    var from = isEvent
+      ? 'In the news · <a href="' + encodeURI(s.url) + '" target="_blank" rel="noopener" style="color:var(--gold);">source</a>'
+      : escapeHTML([s.first_name, s.date, s.source === 'fathom' ? 'recent call' : 'archive'].filter(Boolean).join(' · '));
+    return '<div class="card" style="padding:22px 28px; margin-bottom:14px;">' +
+      '<div style="font-size:11px; font-family:var(--mono); color:var(--text-faint); text-transform:uppercase; letter-spacing:1px; margin-bottom:12px;">' + from + '</div>' +
+      top +
+      '<div style="margin-top:14px; font-size:15px; color:var(--gold); font-weight:600;">' + escapeHTML(s.question) + '</div>' +
+      '<div style="margin-top:6px; font-size:13.5px; color:var(--text-dim); line-height:1.55;">' + escapeHTML(s.angle || '') + '</div>' +
+      '<div style="margin-top:16px;"><button class="btn btn-primary" style="padding:8px 22px;" onclick="useSeed(' + i + ')">Write this</button></div>' +
+      '</div>';
+  }).join('');
+}
+
+function navButton(name) {
+  return document.querySelector('nav button[onclick*="\'' + name + '\'"]');
+}
+
+function useSeed(i) {
+  var s = SEEDS[i];
+  if (!s) return;
+  if (s.kind === 'event') {
+    // No transcript behind an event, so it goes to Notes as a thought.
+    showSection('notes', navButton('notes'));
+    var box = document.getElementById('noteInput');
+    box.value = s.headline + '. ' + (s.summary || '') + '\n\nThe question for my reader: ' + s.question + '\n' + (s.angle || '');
+    if (typeof noteCharCount === 'function') noteCharCount();
+    box.focus();
+    return;
+  }
+  showSection('rambles', navButton('rambles'));
+  RB.pendingAngle = 'Build the post on this line: "' + s.line + '" The question it answers for the reader: ' +
+    s.question + ' ' + (s.angle || '');
+  renderRambles([{ source: s.source, id: s.ramble_id, title: s.title, date: s.date, person: s.first_name }], '');
+  pickRamble(0);
+}
+
+function applyPendingAngle() {
+  if (!RB.pendingAngle) return;
+  selectTheme(-1);
+  var own = document.getElementById('themeOwnText');
+  if (own) own.value = RB.pendingAngle;
+  RB.pendingAngle = '';
+}
+
+async function rebuildSeeds() {
+  if (!confirm('Replace today\'s seeds with new ones from calls not yet used?')) return;
+  try {
+    await safeFetch(API + '/seeds/rebuild', { method: 'POST' });
+    document.getElementById('seedsMeta').textContent = 'Reading recent calls. This takes a minute or two.';
+    clearTimeout(seedsTimer);
+    seedsTimer = setTimeout(loadSeeds, 6000);
+  } catch (e) { alert('Could not start: ' + e.message); }
+}
+
 // ─── RAMBLES ────────────────────────────────────────────────────────────────
 var RB = { current: null, transcript: '', results: [], themes: [], selectedTheme: null, length: 'medium' };
 
@@ -3160,6 +3273,7 @@ async function loadRambleInsights() {
       (themes || '<div style="color:var(--text-faint);">None found.</div>');
     RB.selectedTheme = null;
     document.getElementById('rambleWriteRow').style.display = 'block';
+    applyPendingAngle();
   } catch (e) {
     body.innerHTML = '<span style="color:var(--danger);">Could not read the call: ' + escapeHTML(e.message) + '</span>';
   }

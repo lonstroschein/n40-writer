@@ -14,6 +14,7 @@ import io
 import zipfile
 import html
 import random
+from datetime import datetime, timedelta
 from flask import Flask, request, jsonify, send_from_directory, Response
 
 import anthropic
@@ -2146,6 +2147,315 @@ No markdown fences. No explanation. Just the JSON.""",
         return parse_json_response(text)
 
     return run_as_job(do_call)
+
+
+# ---------------------------------------------------------------------------
+# Daily seeds
+#
+# Lon opens the Writer to something already waiting: the hardest-hitting line
+# from a few real calls, each paired with the question it answers in the
+# reader's gut, plus one non-political current event that touches the same
+# ground. Built once a day, early, so nothing has to be generated while he
+# waits.
+#
+# Only one-to-one client calls feed it. Leadership meetings, workshops, info
+# sessions and community calls are skipped by title; what gets said on an
+# Insider call was said to that room, not to LinkedIn. A call is used once and
+# never offered again, and when the recent Fathom calls run out the Drive
+# archive fills the remaining slots.
+# ---------------------------------------------------------------------------
+SEEDS_HOUR = int(os.environ.get('SEEDS_HOUR', '4'))
+SEEDS_TZ = os.environ.get('SEEDS_TZ', 'America/Chicago')
+SEEDS_COUNT = int(os.environ.get('SEEDS_COUNT', '3'))
+SEEDS_EVENT = os.environ.get('SEEDS_EVENT', '1') == '1'
+
+_SEED_SKIP_TITLE = re.compile(
+    r'leadership|meeting|workshop|info session|insider|collective|cohort|'
+    r'tee up|land partners|retreat|premier', re.I)
+
+_seeds_lock = threading.Lock()
+_seeds_state = {'building': False, 'error': '', 'attempted': ''}
+
+
+def _local_now():
+    try:
+        from zoneinfo import ZoneInfo
+        return datetime.now(ZoneInfo(SEEDS_TZ))
+    except Exception:
+        return datetime.utcnow() - timedelta(hours=6)
+
+
+def _fathom_page(params):
+    """One page of Fathom meetings, waiting out rate limits."""
+    for attempt in range(6):
+        r = requests.get(f'{FATHOM_BASE}/meetings',
+                         headers={'X-Api-Key': FATHOM_API_KEY},
+                         params=params, timeout=120)
+        if r.status_code != 429:
+            r.raise_for_status()
+            return r.json()
+        time.sleep(int(r.headers.get('Retry-After') or 5 * (attempt + 1)))
+    r.raise_for_status()
+    return {}
+
+
+def _is_client_one_to_one(m):
+    """A named call between Lon and one outside person."""
+    title = m.get('title') or m.get('meeting_title') or ''
+    if 'lon stroschein' not in title.lower() or _SEED_SKIP_TITLE.search(title):
+        return False
+    outside = sum(1 for i in (m.get('calendar_invitees') or []) if i.get('is_external'))
+    return 1 <= outside <= 2
+
+
+def _all_text(msg):
+    """Every text block joined. A reply that used web search carries several."""
+    return '\n'.join(getattr(b, 'text', '') for b in msg.content
+                     if getattr(b, 'type', '') == 'text').strip()
+
+
+def seed_from_transcript(client, transcript, title):
+    """The most poignant thing the other person said, and the question it
+    answers. Returns None when nothing verbatim comes back."""
+    msg = call_model(client,
+        model=HEAVY_MODEL, max_tokens=8000,
+        system=f"""You are reading a transcript of a real one-to-one call between Lon Stroschein and one other person.
+
+{AVATAR_CONTEXT}
+
+Find the single most poignant thing the OTHER person said. Not Lon. The
+admission, the sentence said reluctantly, the line that gives away more than
+they meant to.
+
+It must answer a CENTRAL QUESTION that sits in the mind and the gut of the
+reader described above, the kind they carry and never say out loud. Write that
+question the way the reader would think it, first person, twelve words or
+fewer. "Why don't I feel proud of any of this?" "Is this all there is?"
+
+Give up to three candidate lines, best first.
+- Each line VERBATIM: word for word from the transcript, never tidied, never
+  joined from two places.
+- One or two sentences at most. Prefer a clean line over one tangled in
+  "um" and restarts, but never clean one up yourself.
+- The question is plain speech: no dashes, no semicolons.
+- "angle": one plain sentence on what a post built on this line would show
+  the reader.
+- "first_name": the other person's first name only.
+
+Return ONLY valid JSON:
+{{"first_name": "...", "candidates": [{{"line": "...", "question": "...", "angle": "..."}}]}}""",
+        messages=[{'role': 'user', 'content': f'Call: {title}\n\n{transcript}'}])
+    out = parse_json_response(_all_text(msg))
+    flat = ' '.join(transcript.split()).lower()
+    for cand in out.get('candidates') or []:
+        probe = ' '.join((cand.get('line') or '').split()).lower()
+        # Only a line that is really in the transcript may be shown as a quote.
+        if probe and probe in flat and cand.get('question'):
+            return {'line': cand['line'].strip(), 'question': cand['question'].strip(),
+                    'angle': (cand.get('angle') or '').strip(),
+                    'first_name': (out.get('first_name') or '').strip()}
+    return None
+
+
+def seed_from_event(client, today):
+    """One current, non-political story that touches the reader's questions.
+    Returns None on any failure: the event is a bonus, never a blocker."""
+    try:
+        msg = call_model(client,
+            model=HEAVY_MODEL, max_tokens=6000,
+            tools=[{'type': 'web_search_20260209', 'name': 'web_search', 'max_uses': 4}],
+            system=f"""Today is {today}. You are finding one current event for Lon Stroschein to write a LinkedIn post about.
+
+{AVATAR_CONTEXT}
+
+Search the news from the last seven days for ONE real story that touches a
+question this reader carries: a well-known person walking away at the top, a
+retirement, a founder stepping down, an athlete's last season, a study about
+work, money, midlife or meaning, a company ending something long-running.
+
+Hard limits:
+- NOT political. No elections, parties, politicians, government fights, wars
+  or culture-war topics. If in doubt, pick another story.
+- No tragedy used as a hook: no deaths, crimes or disasters.
+- It must be real and recent, with a source you actually found.
+
+Return ONLY valid JSON:
+{{"headline": "plain headline, twelve words or fewer",
+  "summary": "two sentences on what happened, facts only",
+  "url": "the source URL",
+  "question": "the question it raises for the reader, first person, twelve words or fewer",
+  "angle": "one sentence on what Lon's post would show the reader"}}""",
+            messages=[{'role': 'user', 'content': 'Find today\'s story.'}])
+        out = parse_json_response(_all_text(msg))
+        if out.get('headline') and out.get('url', '').startswith('http') and out.get('question'):
+            return {k: str(out.get(k, '')).strip()
+                    for k in ('headline', 'summary', 'url', 'question', 'angle')}
+    except Exception:
+        pass
+    return None
+
+
+def _fathom_seed_calls(used, want):
+    """Newest unused one-to-one client calls, with their transcripts."""
+    found, cursor = [], None
+    after = time.strftime('%Y-%m-%dT%H:%M:%SZ',
+                          time.gmtime(time.time() - RECENT_DAYS * 86400))
+    for _ in range(14):
+        params = {'created_after': after, 'include_transcript': 'true', 'limit': 5}
+        if cursor:
+            params['cursor'] = cursor
+        body = _fathom_page(params)
+        for m in body.get('items', []):
+            rid = str(m.get('recording_id') or '')
+            if not rid or f'fathom:{rid}' in used or not _is_client_one_to_one(m):
+                continue
+            text = fathom_transcript_text(m.get('transcript'))
+            if len(text) < MIN_TRANSCRIPT_CHARS:
+                continue
+            found.append({'source': 'fathom', 'ramble_id': rid, 'text': text,
+                          'title': m.get('title') or m.get('meeting_title') or '',
+                          'date': (m.get('recording_start_time') or m.get('created_at') or '')[:10]})
+            if len(found) >= want:
+                return found
+        cursor = body.get('next_cursor')
+        if not cursor:
+            break
+    return found
+
+
+def _drive_seed_calls(used, want):
+    """Unused client rambles from the archive, for when Fathom runs dry."""
+    idx = store_read('rambles_index', {})
+    pool = [f for f in idx.get('files', [])
+            if f.get('corpus') == 'client-ramble' and f'drive:{f["id"]}' not in used]
+    random.shuffle(pool)
+    found = []
+    for f in pool[:want * 3]:
+        try:
+            blob = requests.get(f'https://www.googleapis.com/drive/v3/files/{f["id"]}',
+                                headers={'Authorization': 'Bearer ' + _google_access_token()},
+                                params={'alt': 'media'}, timeout=120).content
+            text = docx_to_text(blob)
+        except Exception:
+            continue
+        if len(text) < MIN_TRANSCRIPT_CHARS:
+            _drop_from_index(f['id'])
+            continue
+        found.append({'source': 'drive', 'ramble_id': f['id'], 'text': text,
+                      'title': f.get('name', ''), 'date': f.get('date', '')})
+        if len(found) >= want:
+            break
+    return found
+
+
+def build_daily_seeds(force=False):
+    """Build today's seeds once. Safe to call from anywhere, any number of times."""
+    today = _local_now().strftime('%Y-%m-%d')
+    with _seeds_lock:
+        if _seeds_state['building']:
+            return
+        current = store_read('seeds', {})
+        if current.get('date') == today and current.get('seeds') and not force:
+            return
+        _seeds_state.update(building=True, error='')
+    try:
+        client = get_client()
+        used = set(store_read('seeds_used', []))
+        seeds = []
+
+        def harvest(calls):
+            for call in calls:
+                if len([s for s in seeds if s['kind'] == 'call']) >= SEEDS_COUNT:
+                    return
+                # Used whether or not a line came back, so a call that yields
+                # nothing is not paid for again every morning.
+                used.add(f'{call["source"]}:{call["ramble_id"]}')
+                try:
+                    got = seed_from_transcript(client, call['text'], call['title'])
+                except Exception:
+                    got = None
+                if got:
+                    seeds.append(dict(got, kind='call', id=uuid.uuid4().hex[:8],
+                                      source=call['source'], ramble_id=call['ramble_id'],
+                                      title=call['title'], date=call['date']))
+
+        if FATHOM_API_KEY:
+            try:
+                harvest(_fathom_seed_calls(used, SEEDS_COUNT + 2))
+            except Exception as e:
+                _seeds_state['error'] = f'Fathom: {type(e).__name__}'
+        short = SEEDS_COUNT - len(seeds)
+        if short > 0 and os.environ.get('GOOGLE_DRIVE_TOKEN_JSON'):
+            try:
+                harvest(_drive_seed_calls(used, short + 1))
+            except Exception as e:
+                _seeds_state['error'] = f'Drive: {type(e).__name__}'
+
+        if SEEDS_EVENT:
+            event = seed_from_event(client, _local_now().strftime('%A, %B %d, %Y'))
+            if event:
+                seeds.append(dict(event, kind='event', id=uuid.uuid4().hex[:8]))
+
+        store_write('seeds_used', sorted(used))
+        if seeds or not current.get('seeds'):
+            store_write('seeds', {'date': today,
+                                  'built': _local_now().strftime('%Y-%m-%d %H:%M'),
+                                  'seeds': seeds})
+    except Exception as e:
+        _seeds_state['error'] = f'{type(e).__name__}: {str(e)[:120]}'
+    finally:
+        # One automatic attempt a day. Without this, a morning that yields no
+        # seeds would be retried on every page load, spending a model call on
+        # a new transcript each time until the archive was used up.
+        _seeds_state['attempted'] = today
+        _seeds_state['building'] = False
+
+
+def _seeds_scheduler():
+    """Build the day's seeds once SEEDS_HOUR has passed, so they are waiting
+    before Lon opens the app. Checked every ten minutes."""
+    while True:
+        try:
+            now = _local_now()
+            day = now.strftime('%Y-%m-%d')
+            if now.hour >= SEEDS_HOUR and _seeds_state['attempted'] != day and \
+                    store_read('seeds', {}).get('date') != day:
+                build_daily_seeds()
+        except Exception:
+            pass
+        time.sleep(600)
+
+
+if os.environ.get('SEEDS_SCHEDULER', '1') == '1' and FATHOM_API_KEY:
+    threading.Thread(target=_seeds_scheduler, daemon=True).start()
+
+
+@app.route('/api/seeds/today')
+@require_admin_key
+def seeds_today():
+    """Today's seeds. If the morning build has not happened, start it now."""
+    today = _local_now().strftime('%Y-%m-%d')
+    current = store_read('seeds', {})
+    fresh = current.get('date') == today
+    if not fresh and not _seeds_state['building'] and _seeds_state['attempted'] != today:
+        _seeds_state['building'] = False
+        threading.Thread(target=build_daily_seeds, daemon=True).start()
+        starting = True
+    else:
+        starting = False
+    return jsonify({'date': current.get('date', ''), 'built': current.get('built', ''),
+                    'seeds': current.get('seeds', []), 'fresh': fresh,
+                    'building': _seeds_state['building'] or starting,
+                    'error': _seeds_state['error']})
+
+
+@app.route('/api/seeds/rebuild', methods=['POST'])
+@require_admin_key
+def seeds_rebuild():
+    """Throw out today's seeds and pull new ones from calls not yet used."""
+    if not _seeds_state['building']:
+        threading.Thread(target=build_daily_seeds, kwargs={'force': True}, daemon=True).start()
+    return jsonify({'building': True})
 
 
 @app.route('/api/rambles/status')
