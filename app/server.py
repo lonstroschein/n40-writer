@@ -1399,7 +1399,7 @@ Structure by template:
 
 Include "{user_name} | Content Engine" as attribution (NO URL).
 
-{OPENING_SYSTEM}
+{linkedin_tail()}
 
 Return ONLY valid JSON:
 {{
@@ -1492,7 +1492,7 @@ Template structures:
 - "list": items array
 - "quote": quote field
 
-{OPENING_SYSTEM_REFINE}
+{linkedin_tail(refine=True)}
 
 Return ONLY valid JSON with: {{ {", ".join(return_fields)} }}"""
 
@@ -1611,7 +1611,7 @@ WHAT YOU MAY TIGHTEN (lightly):
 
 {visual_instructions}
 
-{OPENING_SYSTEM}
+{linkedin_tail()}
 
 Return ONLY valid JSON:
 {{
@@ -1667,7 +1667,7 @@ Return ONLY valid JSON."""
 
 Refine the post text based on feedback. Maintain voice and algorithm optimization.
 NEVER include URLs, links, or website references. Give everything away freely.
-{OPENING_SYSTEM_REFINE}
+{linkedin_tail(refine=True)}
 
 Return ONLY valid JSON: {{"postText": "refined text"}}"""
         usr_msg = f'Current post:\n{post_text}\n\nFeedback: {feedback}'
@@ -1790,7 +1790,7 @@ Result: A truth bomb. Direct conversation with one reader. Not a story. Not a se
 
 NEVER USE: leverage, optimize, synergy, actionable, transformative, unlock your potential, thrive, abundance, empowered, curated, hacks
 
-{OPENING_SYSTEM}
+{linkedin_tail()}
 
 Return ONLY the note text. No JSON. No quotes. No explanation. Just the note, ready to post."""
 
@@ -1836,7 +1836,7 @@ Apply the feedback precisely. Stay in the mode.
 
 NO hashtags. NO links. NO emojis.
 
-{OPENING_SYSTEM_REFINE}
+{linkedin_tail(refine=True)}
 
 Return ONLY the refined note text. No JSON. No quotes. No explanation."""
 
@@ -1970,7 +1970,7 @@ PRODUCE THREE THINGS:
 - Each line under 8 words. Last line lands.
 - NO URLs, hashtags, or attribution.
 
-{OPENING_SYSTEM}
+{linkedin_tail()}
 
 Return ONLY valid JSON:
 {{
@@ -2129,7 +2129,7 @@ Pull from the post's strongest ACTUAL line.
 Each line under 8 words. Last line lands.
 NO URLs, hashtags, or attribution.
 
-{OPENING_SYSTEM}
+{linkedin_tail()}
 
 Return ONLY valid JSON:
 {{
@@ -2458,6 +2458,137 @@ def seeds_rebuild():
     return jsonify({'building': True})
 
 
+# ---------------------------------------------------------------------------
+# Voice pairs: learning from what Lon keeps
+#
+# He will not grade drafts, and should not have to. What he does instead is
+# edit a draft and copy it out to post. That edit is the most honest signal
+# there is: the draft this app wrote next to the version he was willing to put
+# his name on. Each pair is kept, and the most recent ones go into every
+# LinkedIn prompt as the strongest guide, so the next draft starts closer to
+# where he would have taken it.
+#
+# Pairs also go to the Flight Deck's lesson endpoint when FLIGHT_DECK_URL and
+# FLIGHT_DECK_KEY are set, so the shared voice home learns from these edits
+# too. The Writer keeps its own tuned style either way.
+# ---------------------------------------------------------------------------
+VOICE_PAIRS_IN_PROMPT = int(os.environ.get('VOICE_PAIRS_IN_PROMPT', '5'))
+VOICE_PAIRS_KEPT = 200
+FLIGHT_DECK_URL = os.environ.get('FLIGHT_DECK_URL', '').rstrip('/')
+FLIGHT_DECK_KEY = os.environ.get('FLIGHT_DECK_KEY', '')
+
+_pairs_lock = threading.Lock()
+
+
+def _norm(text):
+    return ' '.join((text or '').split())
+
+
+def voice_pairs_block(n=None):
+    """The most recent pairs, as prompt text. Empty until he has kept an edit."""
+    n = VOICE_PAIRS_IN_PROMPT if n is None else n
+    pairs = sorted(store_read('voice_pairs', {}).values(),
+                   key=lambda p: p.get('at', ''), reverse=True)[:n]
+    if not pairs:
+        return ''
+    body = '\n\n'.join(
+        f"--- Edit {i} ({p.get('tab', 'post')}) ---\nWHAT THIS APP WROTE:\n{p['draft'][:2200]}\n\n"
+        f"WHAT LON KEPT AND POSTED:\n{p['final'][:2200]}"
+        for i, p in enumerate(pairs, 1))
+    return f"""
+## LON'S OWN EDITS — the strongest guide there is
+Each pair below is a draft this app wrote and the version Lon actually kept.
+Where these edits and any rule above disagree, the edits win: they are what he
+does, the rules are only a description of it. Study what he cut, what he
+added, what he would not say, where he broke a line, how he ended. Write this
+piece the way he would have edited it. Never reuse their content.
+
+{body}
+"""
+
+
+def linkedin_tail(refine=False):
+    """What closes every LinkedIn prompt: his edits, then the opening rules."""
+    return voice_pairs_block() + (OPENING_SYSTEM_REFINE if refine else OPENING_SYSTEM)
+
+
+def _send_lessons():
+    """Forward kept edits the Flight Deck has not yet received. A pair is
+    marked sent only when the Flight Deck accepts it, so nothing is lost while
+    its endpoint is still being built, and no piece is ever sent twice."""
+    if not (FLIGHT_DECK_URL and FLIGHT_DECK_KEY):
+        return
+    with _pairs_lock:
+        pairs = store_read('voice_pairs', {})
+        pending = [p for p in pairs.values() if not p.get('sent')][:10]
+    for p in pending:
+        try:
+            r = requests.post(f'{FLIGHT_DECK_URL}/brain/api/voice/lesson',
+                              headers={'X-Api-Key': FLIGHT_DECK_KEY},
+                              json={'kind': 'linkedin', 'draft': p['draft'], 'final': p['final'],
+                                    'source': 'n40-writer', 'key': p['key']},
+                              timeout=20)
+        except Exception:
+            return
+        if r.status_code == 404:
+            return                      # not live yet; try again next time
+        if 200 <= r.status_code < 300:
+            with _pairs_lock:
+                pairs = store_read('voice_pairs', {})
+                if p['key'] in pairs:
+                    pairs[p['key']]['sent'] = True
+                    store_write('voice_pairs', pairs)
+
+
+@app.route('/api/voice/pair', methods=['POST'])
+@require_admin_key
+def voice_pair_save():
+    """Keep a draft next to what Lon kept. Nothing is stored when nothing changed."""
+    data = request.json or {}
+    draft = (data.get('draft') or '').strip()
+    final = (data.get('final') or '').strip()
+    key = str(data.get('key') or '').strip()[:64]
+    if not key or not draft or not final:
+        return jsonify({'error': 'Need draft, final and key.'}), 400
+    if _norm(draft) == _norm(final):
+        return jsonify({'saved': False, 'reason': 'unchanged'})
+    with _pairs_lock:
+        pairs = store_read('voice_pairs', {})
+        prior = pairs.get(key, {})
+        # Same piece copied again after more editing: update it in place and,
+        # since the Flight Deck was already sent this piece, do not send again.
+        pairs[key] = {'key': key, 'draft': draft[:6000], 'final': final[:6000],
+                      'tab': (data.get('tab') or 'post')[:20],
+                      'at': time.strftime('%Y-%m-%d %H:%M:%S'),
+                      'sent': prior.get('sent', False)}
+        if len(pairs) > VOICE_PAIRS_KEPT:
+            for old in sorted(pairs.values(), key=lambda p: p.get('at', ''))[:len(pairs) - VOICE_PAIRS_KEPT]:
+                pairs.pop(old['key'], None)
+        store_write('voice_pairs', pairs)
+    threading.Thread(target=_send_lessons, daemon=True).start()
+    return jsonify({'saved': True, 'count': len(pairs)})
+
+
+@app.route('/api/voice/pairs')
+@require_admin_key
+def voice_pairs_list():
+    pairs = sorted(store_read('voice_pairs', {}).values(),
+                   key=lambda p: p.get('at', ''), reverse=True)
+    return jsonify({'pairs': pairs, 'in_prompt': min(len(pairs), VOICE_PAIRS_IN_PROMPT)})
+
+
+@app.route('/api/voice/pairs/<key>', methods=['DELETE'])
+@require_admin_key
+def voice_pair_delete(key):
+    """He can overrule what it learned: a removed pair stops guiding drafts."""
+    with _pairs_lock:
+        pairs = store_read('voice_pairs', {})
+        if pairs.pop(key, None) is None:
+            return jsonify({'error': 'No such edit.'}), 404
+        store_write('voice_pairs', pairs)
+    return jsonify({'ok': True, 'count': len(pairs)})
+
+
 @app.route('/api/rambles/status')
 @require_admin_key
 def rambles_status():
@@ -2762,7 +2893,7 @@ and do not list what was discussed.
 
 LENGTH: {length_target}
 
-{OPENING_SYSTEM}
+{linkedin_tail()}
 
 Return ONLY valid JSON: {{"postText": "the post"}}""",
             messages=[{'role': 'user',

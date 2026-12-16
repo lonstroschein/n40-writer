@@ -404,6 +404,11 @@ window.addEventListener('load', function() {
     <button class="btn btn-ghost" style="padding:6px 14px; font-size:12px;" onclick="rebuildSeeds()">Get new ones</button>
     <span id="seedsMeta" style="font-size:11px; font-family:var(--mono); color:var(--text-faint);"></span>
   </div>
+  <div style="margin-top:28px; padding-top:18px; border-top:1px solid var(--border);">
+    <span id="pairsMeta" style="font-size:13px; color:var(--text-dim);"></span>
+    <a id="pairsToggle" onclick="togglePairs()" style="display:none; margin-left:10px; font-size:12px; font-family:var(--mono); color:var(--gold); cursor:pointer;">See them</a>
+    <div id="pairsList" style="display:none; margin-top:14px;"></div>
+  </div>
 </div>
 
 <div class="section" id="section-create">
@@ -1962,6 +1967,7 @@ async function refineContent(target) {
 }
 
 function copyPost() {
+  recordKept('postText');
   navigator.clipboard.writeText(document.getElementById('postText').value).then(() => {
     const btn = event.target;
     const orig = btn.textContent;
@@ -2360,6 +2366,7 @@ async function refineRecycle(target) {
 }
 
 function copyRecyclePost() {
+  recordKept('recyclePostText');
   navigator.clipboard.writeText(document.getElementById('recyclePostText').value).then(() => {
     const btn = event.target;
     const orig = btn.textContent;
@@ -2577,6 +2584,7 @@ async function refineNote() {
 }
 
 function copyNote() {
+  recordKept('noteOutput');
   navigator.clipboard.writeText(document.getElementById('noteOutput').value).then(() => {
     const btn = event.target;
     const orig = btn.textContent;
@@ -2735,6 +2743,7 @@ async function refineTradeContent(type) {
 }
 
 function copyTradePost() {
+  recordKept('tradePostText');
   navigator.clipboard.writeText(document.getElementById('tradePostText').value).then(() => {
     const btn = event.target;
     const orig = btn.textContent;
@@ -2969,6 +2978,88 @@ function toggleVaultExpand(i) {
   if (link) link.textContent = open ? 'Read full post' : 'Collapse';
 }
 
+// ─── VOICE PAIRS: learning from what Lon keeps ──────────────────────────────
+// Each draft box remembers the last text the app put in it. When Lon edits it
+// and copies it out, the app's draft and his version are kept as a pair, and
+// the most recent pairs guide every later draft. Nothing for him to do but
+// what he already does.
+var VP_TABS = { postText: 'create', noteOutput: 'notes', tradePostText: 'trade',
+                recyclePostText: 'recycle', ramblePostText: 'rambles', vaultPostText: 'vault' };
+
+function vpKey() {
+  return 'p' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+}
+
+function watchDraftBoxes() {
+  Object.keys(VP_TABS).forEach(function (id) {
+    var el = document.getElementById(id);
+    if (!el || el._vpWatched) return;
+    el._vpWatched = true;
+    el._vpSeen = el.value;
+    // beforeinput fires with the old value still in place. If that value is
+    // not what he last left there, the app has written a new draft since:
+    // that is the draft his edit is measured against.
+    el.addEventListener('beforeinput', function () {
+      if (el.value !== el._vpSeen) { el._vpDraft = el.value; el._vpKey = vpKey(); }
+    });
+    el.addEventListener('input', function () { el._vpSeen = el.value; });
+  });
+}
+
+function recordKept(id) {
+  var el = document.getElementById(id);
+  if (!el || !el._vpDraft) return;
+  // The app rewrote the box after his last keystroke: what is being copied is
+  // the app's own text, so there is nothing to learn from.
+  if (el.value !== el._vpSeen) return;
+  var draft = el._vpDraft, kept = el.value;
+  if (draft.replace(/\s+/g, ' ').trim() === kept.replace(/\s+/g, ' ').trim()) return;
+  safeFetch(API + '/voice/pair', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ draft: draft, final: kept, key: el._vpKey, tab: VP_TABS[id] })
+  }).then(function () { loadPairs(); }).catch(function () {});
+}
+
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', watchDraftBoxes);
+else watchDraftBoxes();
+
+async function loadPairs() {
+  var meta = document.getElementById('pairsMeta');
+  if (!meta) return;
+  try {
+    var res = await safeFetch(API + '/voice/pairs');
+    var d = await res.json();
+    var n = (d.pairs || []).length;
+    meta.textContent = n
+      ? 'Learning from ' + n + ' of your edits. The newest ' + d.in_prompt + ' guide every draft.'
+      : 'When you edit a draft and copy it, the Writer learns from what you changed.';
+    document.getElementById('pairsToggle').style.display = n ? 'inline' : 'none';
+    document.getElementById('pairsList').innerHTML = (d.pairs || []).map(function (p) {
+      return '<div class="card" style="padding:14px 18px; margin-bottom:10px;">' +
+        '<div style="display:flex; justify-content:space-between; gap:12px; align-items:center; margin-bottom:8px;">' +
+        '<span style="font-size:11px; font-family:var(--mono); color:var(--text-faint);">' + escapeHTML(p.tab + ' · ' + p.at.slice(0, 10)) + '</span>' +
+        '<button class="btn btn-ghost" style="padding:4px 12px; font-size:11px;" onclick="removePair(\'' + p.key + '\')">Remove</button></div>' +
+        '<div style="font-size:12px; color:var(--text-faint); margin-bottom:4px;">The Writer wrote</div>' +
+        '<div style="font-size:13px; color:var(--text-dim); white-space:pre-wrap; max-height:120px; overflow:auto; margin-bottom:10px;">' + escapeHTML(p.draft) + '</div>' +
+        '<div style="font-size:12px; color:var(--text-faint); margin-bottom:4px;">You kept</div>' +
+        '<div style="font-size:13px; color:var(--text); white-space:pre-wrap; max-height:120px; overflow:auto;">' + escapeHTML(p.final) + '</div></div>';
+    }).join('');
+  } catch (e) { meta.textContent = ''; }
+}
+
+function togglePairs() {
+  var box = document.getElementById('pairsList');
+  var open = box.style.display !== 'none';
+  box.style.display = open ? 'none' : 'block';
+  document.getElementById('pairsToggle').textContent = open ? 'See them' : 'Hide';
+}
+
+async function removePair(key) {
+  if (!confirm('Stop learning from this edit?')) return;
+  await safeFetch(API + '/voice/pairs/' + key, { method: 'DELETE' });
+  loadPairs();
+}
+
 // ─── TODAY: daily seeds ─────────────────────────────────────────────────────
 var SEEDS = [];
 var seedsTimer = null;
@@ -2976,6 +3067,7 @@ var seedsTimer = null;
 async function loadSeeds() {
   var list = document.getElementById('seedsList');
   if (!list) return;
+  loadPairs();
   try {
     var res = await safeFetch(API + '/seeds/today');
     var d = await res.json();
@@ -3382,6 +3474,7 @@ function toLinkedInText(s) {
 }
 
 function copyForLinkedIn(textareaId) {
+  recordKept(textareaId);
   var out = toLinkedInText(document.getElementById(textareaId).value);
   navigator.clipboard.writeText(out).then(function () {
     var btn = event && event.target;
@@ -3609,6 +3702,7 @@ async function refineVaultContent(type) {
 }
 
 function copyVaultPost() {
+  recordKept('vaultPostText');
   navigator.clipboard.writeText(document.getElementById('vaultPostText').value).then(() => {
     const btn = event.target;
     const orig = btn.textContent;
