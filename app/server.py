@@ -441,6 +441,70 @@ LENGTH_TARGETS = {
     'long': '1,400-2,200 characters. Only go long if the story earns it.',
 }
 
+# The opening is where a post is recognisably Lon's or looks like everything
+# else on LinkedIn. His best posts open on something real put in front of the
+# reader, never on an accusation of the reader. This block is placed last in
+# every LinkedIn prompt so it outranks the older hook advice still sitting in
+# the voice notes.
+OPENING_SYSTEM = """
+## THE OPENING — governs the first lines of every LinkedIn post
+How Lon's best posts actually open:
+  "On June 28, 2018, I wrote a note to my then-12-year-old son."
+  "It's been five months since I stepped away from corporate life."
+  "This is my dad. He is 83 years old."
+  "I'm sorry, but it's time to get your affairs in order."
+  "Dear LEGO Group,"   /   "Dear daughter,"
+  "How much is your image costing you?"
+
+None of them accuse the reader. Each puts something real in front of them: a
+date, a person, a sentence someone actually said, a letter. The recognition
+comes in line two or three, after they have already leaned in. That is what
+makes the post his, and what keeps it from looking like everything else on
+LinkedIn.
+
+The first line uses exactly ONE of five moves:
+1. THE DATE. A real day, or a real stretch of time, from Lon's life or the
+   caller's. "On June 28, 2018..." / "It's been five months since I stepped
+   away from corporate life." (his best-performing post opens this way).
+2. THE SPOKEN LINE. A sentence someone actually said out loud, in quotes.
+   "I'm sorry, but it's time to get your affairs in order."
+   Word for word as it appears in the source. Never turn reported speech
+   ("people ask what I miss") into a quote, and never rephrase a quote. If the
+   sentence runs past twelve words, quote its strongest verbatim fragment.
+3. THE INTRODUCTION. Point at a real person. "This is my dad. He is 83 years old."
+4. THE LETTER. "Dear ___," to someone the reader does not expect.
+   "Dear spouse of a provider,"
+5. THE PRICE TAG. One plain question about cost. "How much is your image costing you?"
+
+Four rules:
+- Twelve words or fewer in the first line.
+- No addressing the reader in sentence one. The reader enters in line two.
+  Words inside someone's quoted line do not count, and The Price Tag is the
+  one move that asks the reader directly, as a single question.
+- Something that could only come from Lon's life or a real call: a date, a
+  place, a quoted sentence, a relationship.
+- No metaphor, no "Here's the truth", no setup.
+
+Never invent the material. The date, the quote and the person must be real —
+from the transcript, the source text, or Lon's own life as given here. If the
+source holds no real date, do not use The Date; if nobody said a usable line,
+do not use The Spoken Line. The Letter and The Price Tag need no outside facts
+and are always available. Choose the move the real material supports best,
+then write the line.
+
+Line two is where it turns. Illustration only, never reuse it: "On November
+13, 2021, my wife tore up our marriage contract." reads like a divorce for half
+a second, and the next line flips it: "It was the best thing that ever happened
+to us."
+"""
+
+OPENING_SYSTEM_REFINE = """
+If this edit touches the opening of the LinkedIn post, or the current opening
+breaks the rules below, rewrite the opening to follow them. Otherwise leave
+the opening exactly as it is.
+""" + OPENING_SYSTEM
+
+
 N40_LINKEDIN_STYLE_1 = """
 ## WRITING STYLE 1 — the N.40 LinkedIn spec
 
@@ -463,11 +527,11 @@ participate privately. Never shame them for being here. Do not tell them what
 they feel — show something so specific they recognise themselves unasked.
 
 ### The arc — in this order. Some beats are one line.
-1. HOOK (first two lines). A real line someone said, or a scene the reader is
-   already standing in. Under 210 characters total so it lands before "see
-   more". The second line creates tension the first did not have. Never open
-   with a definition, a blanket statement, or a question about their character.
-   Open inside their reality.
+1. HOOK (first two lines). Governed by THE OPENING below: one of its five
+   moves, twelve words or fewer, never addressing the reader. The second line
+   creates tension the first did not have, and the recognition lands in line
+   two or three. Both lines together stay under 210 characters so they land
+   before "see more".
 2. SEED. The real moment it is built on: a Ramble quote, a specific person, a
    specific number, a specific day. Member numbers, minutes, years of tenure,
    the month it happened. Specifics are proof. Round numbers are not.
@@ -739,15 +803,12 @@ HOW LON WRITES:
 - Repetition must ESCALATE, not circle
 - Best paragraphs RISE: observation → emotional truth → consequence → challenge
 
-HOOK PATTERN (first 1-2 lines create a psychological snap):
-- Unwanted Truth: "You've outgrown your life."
-- Contradiction: "You can win the game and still not want the prize."
-- Hidden Internal: "The hardest part isn't leaving. It's admitting you want to."
-- Pattern Statement: "High performers live with two forces..."
-- The hook should feel like a DIAGNOSIS, not a headline
+OPENINGS: governed by THE OPENING rules — five moves, real material, never
+addressing the reader in the first line. Lines like "You've outgrown your
+life." belong in the body of a post, never its first line.
 
 THE SAVE-POST RECIPE:
-1. Open with a fact or definitive line
+1. Open with one of the five moves in THE OPENING
 2. Name the hidden mechanism (the thing people won't say)
 3. Contrast — "This isn't X. It's Y."
 4. Give language people can STEAL (1-3 quotable lines they'll screenshot)
@@ -1337,6 +1398,8 @@ Structure by template:
 
 Include "{user_name} | Content Engine" as attribution (NO URL).
 
+{OPENING_SYSTEM}
+
 Return ONLY valid JSON:
 {{
   "postText": "the full LinkedIn post text",
@@ -1427,6 +1490,8 @@ Template structures:
 - "comparison": leftHeader, rightHeader, leftItems, rightItems
 - "list": items array
 - "quote": quote field
+
+{OPENING_SYSTEM_REFINE}
 
 Return ONLY valid JSON with: {{ {", ".join(return_fields)} }}"""
 
@@ -1545,6 +1610,8 @@ WHAT YOU MAY TIGHTEN (lightly):
 
 {visual_instructions}
 
+{OPENING_SYSTEM}
+
 Return ONLY valid JSON:
 {{
   "postText": "the improved LinkedIn post text",
@@ -1599,6 +1666,8 @@ Return ONLY valid JSON."""
 
 Refine the post text based on feedback. Maintain voice and algorithm optimization.
 NEVER include URLs, links, or website references. Give everything away freely.
+{OPENING_SYSTEM_REFINE}
+
 Return ONLY valid JSON: {{"postText": "refined text"}}"""
         usr_msg = f'Current post:\n{post_text}\n\nFeedback: {feedback}'
         max_tok = 2000
@@ -1720,6 +1789,8 @@ Result: A truth bomb. Direct conversation with one reader. Not a story. Not a se
 
 NEVER USE: leverage, optimize, synergy, actionable, transformative, unlock your potential, thrive, abundance, empowered, curated, hacks
 
+{OPENING_SYSTEM}
+
 Return ONLY the note text. No JSON. No quotes. No explanation. Just the note, ready to post."""
 
     usr_msg = f'{user_name}\'s raw thought (keep the words, shape don\'t rewrite):\n\n{thought}'
@@ -1763,6 +1834,8 @@ Edge: {edge}.
 Apply the feedback precisely. Stay in the mode.
 
 NO hashtags. NO links. NO emojis.
+
+{OPENING_SYSTEM_REFINE}
 
 Return ONLY the refined note text. No JSON. No quotes. No explanation."""
 
@@ -1895,6 +1968,8 @@ PRODUCE THREE THINGS:
 - Pull from the chapter's strongest line or actual phrasing
 - Each line under 8 words. Last line lands.
 - NO URLs, hashtags, or attribution.
+
+{OPENING_SYSTEM}
 
 Return ONLY valid JSON:
 {{
@@ -2052,6 +2127,8 @@ Same core story and lesson, expanded. A letter to one person. More texture, more
 Pull from the post's strongest ACTUAL line.
 Each line under 8 words. Last line lands.
 NO URLs, hashtags, or attribution.
+
+{OPENING_SYSTEM}
 
 Return ONLY valid JSON:
 {{
@@ -2374,6 +2451,8 @@ took, a thing they admitted. Build the post on that. Do not summarise the call
 and do not list what was discussed.
 
 LENGTH: {length_target}
+
+{OPENING_SYSTEM}
 
 Return ONLY valid JSON: {{"postText": "the post"}}""",
             messages=[{'role': 'user',
